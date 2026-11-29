@@ -1,105 +1,113 @@
 History-Paper-Analyzer
 ======================
 
-Offline Intelligent Sinhala Open-Ended Answer Scorer (Anuradhapura Period)
+**Offline, explainable grading of open-ended Sinhala history answers** (Grade 6–8 syllabus, Anuradhapura period).
 
-A local, explainable pipeline for grading Sinhala open-ended history answers using:
-- Local LLM (Ollama / llama3) for deterministic explanations
-- Vector retrieval (Chroma + BM25) for textbook grounding
-- Ontology-based reasoning for entity/relation checks
-- Rubric-driven proportional scoring with evidence enforcement
+Sri Lankan history exams are answered in Sinhala, in sentences, against a marking scheme. This project grades
+such answers on a single laptop with no cloud API. A student's answer is checked against the marking
+scheme, the textbook and a small domain ontology, and the system explains every mark it gives.
 
-Key features
-- Rubric-aware partial-credit scoring
-- Evidence grounding: links back to textbook chunks
-- Ontology entity-relation verification and missing-concept detection
-- Streamlit-based UI for interactive grading and live workflow visualization
-- Fully offline capable (no cloud APIs required for core pipeline)
+- **Rubric-driven partial credit**: marks are awarded per marking-scheme point, not by overall similarity.
+- **Grounded in the textbook**: hybrid retrieval (Chroma vectors + BM25) over the Grade 6–8 history textbooks;
+  explanation sentences cite the textbook passage they rely on, and any that don't are flagged.
+- **Ontology checks**: entities and relations in the answer (kings, places, events and how they connect) are
+  verified against `data/ontology/history_ontology_si.json`, and concepts the rubric expects but the answer
+  lacks are listed for feedback.
+- **Confidence-aware**: if retrieval confidence falls below 0.40, the score is penalised and flagged rather
+  than trusted.
+- **Fully local**: Llama 3 runs through Ollama; embeddings are a multilingual MiniLM model. Nothing leaves
+  the machine.
 
-Repository structure (high level)
-- [agents/workflow.py](agents/workflow.py) — core 5-agent pipeline (retrieval, coverage, scoring, explanation, evidence enforcement)
-- [streamlit_app.py](streamlit_app.py) — interactive UI for selecting questions and running evaluations
-- [data/question_bank_si.json](data/question_bank_si.json) — question bank with rubrics and demo answers
-- [data/ontology/history_ontology_si.json](data/ontology/history_ontology_si.json) — domain ontology
-- [data/processed/](data/processed/) — generated outputs (evaluation JSON, processed text)
-- [scripts/evaluate_demo_set.py](scripts/evaluate_demo_set.py) — batch evaluation harness producing metrics
-- [scripts/process_pdfs.py](scripts/process_pdfs.py) & [scripts/build_vector_db.py](scripts/build_vector_db.py) — helpers for building the vector DB
+## Results
 
-Quick start (Windows)
-1. Create and activate the virtual environment
+Evaluated with `scripts/evaluate_demo_set.py` on 15 cases: 5 questions, each with a fully correct, a
+half-correct and a wrong answer, marked out of 20 (`data/processed/evaluation_results_demo.json`).
 
-```powershell
+| Metric | Value |
+|---|---|
+| Mean absolute error | 2.47 marks (of 20) |
+| Within ±2 marks of the expected mark | 8 of 15 |
+| Pearson correlation with the expected mark | 0.96 |
+| Mean by answer type (expected → predicted) | correct 20 → 15.4 · half-correct 10 → 9.4 · wrong 0 → 2.2 |
+| Explanation sentences grounded in a textbook passage | 454 of 589 (77%) |
+| Ontology entity-relation matches fully or partly right | 15 of 16 |
+
+The system separates strong, partial and wrong answers reliably and is most accurate on partial answers,
+which is where partial credit matters. It is conservative on fully correct answers (15.4 instead of 20).
+The test set is small and its expected marks take only three values (0, 10, 20), so the correlation mainly
+reflects that three-way separation; a larger set of real student answers marked by teachers is the next
+step. The full write-up is in [RESULTS_FILLED.md](RESULTS_FILLED.md).
+
+## How it works
+
+[`agents/workflow.py`](agents/workflow.py) runs a five-stage LangGraph pipeline:
+
+1. **Retrieval**: hybrid vector + BM25 search over textbook chunks, with a confidence score capped at 1.0.
+2. **Coverage**: which marking-scheme points the answer covers, checked against the retrieved passages.
+3. **Scoring**: proportional marks per rubric point, plus ontology entity-relation checks.
+4. **Explanation**: Llama 3 (temperature 0) explains the mark in Sinhala.
+5. **Evidence enforcement**: every explanation sentence that cannot be tied to a textbook passage is
+   marked `[UNVERIFIED]`, and the share of grounded sentences is reported with the mark.
+
+## Repository layout
+
+- [`agents/workflow.py`](agents/workflow.py): the pipeline and its `POLICY` settings (top-k, confidence threshold, prompts)
+- [`streamlit_app.py`](streamlit_app.py): UI to pick a question, paste an answer and watch each stage run
+- [`data/question_bank_si.json`](data/question_bank_si.json): questions, marking schemes and sample answers
+- [`data/ontology/history_ontology_si.json`](data/ontology/history_ontology_si.json): the domain ontology
+- [`data/raw/`](data/raw/) and [`data/processed/`](data/processed/): the textbooks (PDF and extracted Unicode text) and evaluation output
+- [`scripts/`](scripts/): PDF extraction, vector DB build and the evaluation harness
+
+## Running it
+
+Requirements: Python 3.10+, and [Ollama](https://ollama.com) with the Llama 3 model.
+
+```bash
+ollama pull llama3                     # once; keep Ollama running
+
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-```
-
-2. Install dependencies
-
-```powershell
+source .venv/bin/activate              # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+
+python scripts/build_vector_db.py      # once: builds data/vector_db/ from data/processed/ (not committed)
+streamlit run streamlit_app.py         # the grading UI
 ```
 
-3. (Optional) Install extra LangChain adapters if you see deprecation warnings:
+Re-run the evaluation (writes `data/processed/evaluation_results_demo.json`):
 
-```powershell
-pip install langchain-core langchain-ollama langchain-chroma
+```bash
+python scripts/evaluate_demo_set.py
 ```
 
-4. Run the Streamlit UI (use the venv Python to ensure the right env)
-
-```powershell
-.venv\Scripts\python.exe -m streamlit run streamlit_app.py
-```
-
-5. Run the demo evaluation harness
-
-```powershell
-.venv\Scripts\python.exe scripts/evaluate_demo_set.py
-```
-
-Developer test
-
-```powershell
-.venv\Scripts\python.exe test_fixes.py
-```
-
-Notes & troubleshooting
-- If you see ModuleNotFoundError for `langchain_core` or similar, install the LangChain adapters as above. Some package names changed across versions; prefer `langchain-core`, `langchain-ollama`, `langchain-chroma` if required.
-- If transformers triggers optional image/video model imports (torchvision), and you don't need them, you can either install `torchvision` or constrain `transformers` to a version that avoids eager imports. To install torchvision (CPU-only wheel), use your platform-specific instructions or conda/pip: `pip install torchvision`.
-- The pipeline uses an offline Embedding/LLM; ensure your local model runtime (Ollama or similar) is running if required by your configuration.
-
-Design notes
-- The scoring pipeline is intentionally hybrid: deterministic keyword/ontology checks + LLM prompts for human-friendly explanations. This improves explainability and reduces arbitrary over-scoring.
-- Retrieval confidence is capped to 1.0 and a confidence penalty mechanism is implemented to flag low-confidence grading decisions.
-
-Files to inspect for customization
-- `agents/workflow.py` — tune `POLICY` values (top_k, confidence_threshold) and the explanation prompts.
-- `data/question_bank_si.json` — add or edit questions, marking schemes, and sample answers.
-- `data/vector_db/` — contains Chroma DB files; recreate with `scripts/build_vector_db.py` when adding/updating source documents.
-
-How to run a single case in Python (example)
+Grade one answer from Python:
 
 ```python
-from agents.workflow import run_single_case
 import json
+from agents.workflow import run_single_case
 
-with open('data/question_bank_si.json', 'r', encoding='utf-8') as f:
-    q = json.load(f)[0]
-
+q = json.load(open("data/question_bank_si.json", encoding="utf-8"))[0]
 result = run_single_case(
-    question=q['question_si'],
-    student_answer=q['sample_answers']['correct_100'],
-    marking_guide=json.dumps(q, ensure_ascii=False)
+    question=q["question_si"],
+    student_answer=q["sample_answers"]["correct_100"],
+    marking_guide=json.dumps(q, ensure_ascii=False),
 )
-print(result['final_score'], result['retrieval_confidence'])
+print(result["final_score"], result["retrieval_confidence"])
 ```
 
-Contributing
-- Open an issue for bugs or feature requests.
-- Use small, focused PRs; add tests where appropriate.
+`test_fixes.py` is a smoke test of the full pipeline (it needs Ollama running and the vector DB built).
 
-License
-- (Add your preferred license here.)
+### Troubleshooting
 
-Contact
-- For questions about this repo, contact the maintainer in the project metadata or README updates.
+- `ModuleNotFoundError` for a LangChain package: `pip install langchain-core langchain-ollama langchain-chroma`.
+- If `transformers` tries to import vision models you don't need, install `torchvision` or pin `transformers`.
+- Grading one answer takes a few minutes on a laptop CPU (about 4.5 minutes on average in the evaluation run).
+
+## Limitations
+
+- Covers one period of the Grade 6–8 syllabus; the ontology and question bank would need extending for others.
+- Evaluated on 15 constructed answers, not yet on real student scripts marked by teachers.
+- Under-scores fully correct answers; slightly over-credits wrong answers through loose ontology matches.
+
+## Author
+
+Dinuka Wickramasinghe ([@Wicky2002](https://github.com/Wicky2002)), BSc (Hons) Computer Science, General Sir John Kotelawala Defence University.
